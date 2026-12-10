@@ -34,6 +34,7 @@ public class RentalController {
     private static final Set<String> STAFF_ROLES = Set.of("ADMIN", "BRANCH_STAFF", "FLEET_MANAGER");
     private static final Set<String> FLEET_ROLES = Set.of("ADMIN", "FLEET_MANAGER");
     private static final Path DOCUMENT_FOLDER = Path.of("private-documents").toAbsolutePath().normalize();
+    private static final Path VEHICLE_PHOTO_FOLDER = Path.of("vehicle-photos").toAbsolutePath().normalize();
 
     private final RentalService rentals;
 
@@ -85,6 +86,20 @@ public class RentalController {
         return rentals.vehicles(filters);
     }
 
+    @GetMapping("/vehicles/photos/{fileName}")
+    public ResponseEntity<FileSystemResource> vehiclePhoto(@PathVariable String fileName) {
+        if (!fileName.matches("vehicle-[a-f0-9-]+\\.(jpg|jpeg|png|webp)")) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Vehicle photo was not found.");
+        }
+        Path path = VEHICLE_PHOTO_FOLDER.resolve(fileName).normalize();
+        if (!path.startsWith(VEHICLE_PHOTO_FOLDER) || !Files.isRegularFile(path)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Vehicle photo was not found.");
+        }
+        MediaType type = fileName.endsWith(".png") ? MediaType.IMAGE_PNG
+            : fileName.endsWith(".webp") ? MediaType.parseMediaType("image/webp") : MediaType.IMAGE_JPEG;
+        return ResponseEntity.ok().contentType(type).body(new FileSystemResource(path));
+    }
+
     @PostMapping("/bookings")
     public Object createBooking(@RequestBody Map<String, Object> form, HttpSession session) {
         requireRole(session, Set.of("CUSTOMER"));
@@ -122,6 +137,13 @@ public class RentalController {
         if (!Set.of("CNIC", "LICENSE").contains(docType)) {
             throw badRequest("Document type must be CNIC or LICENSE.");
         }
+        java.time.LocalDate parsedExpiry = null;
+        if ("LICENSE".equals(docType)) {
+            if (licenseExpiry == null || licenseExpiry.isBlank()) {
+                throw badRequest("Enter the expiry date printed on the driving licence.");
+            }
+            parsedExpiry = java.time.LocalDate.parse(licenseExpiry);
+        }
         String originalName = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
         String extension = originalName.contains(".")
             ? originalName.substring(originalName.lastIndexOf('.') + 1).toLowerCase() : "";
@@ -135,15 +157,15 @@ public class RentalController {
         }
         file.transferTo(destination);
         rentals.addDocument(userId(session), docType, destination.toString());
-        if ("LICENSE".equals(docType) && licenseExpiry != null && !licenseExpiry.isBlank()) {
-            rentals.saveLicenseExpiry(userId(session), java.time.LocalDate.parse(licenseExpiry));
+        if ("LICENSE".equals(docType)) {
+            rentals.saveLicenseExpiry(userId(session), parsedExpiry);
         }
         return Map.of("message", "Document uploaded for staff review.");
     }
 
     @GetMapping("/verification")
     public Object pendingDocuments(HttpSession session) {
-        requireRole(session, STAFF_ROLES);
+        requireRole(session, Set.of("ADMIN", "BRANCH_STAFF"));
         return rentals.pendingDocuments();
     }
 
@@ -225,10 +247,36 @@ public class RentalController {
         return rentals.addBranch(form);
     }
 
+    @PutMapping("/admin/branches/{id}")
+    public Object updateBranch(@PathVariable long id, @RequestBody Map<String, Object> form, HttpSession session) {
+        requireRole(session, Set.of("ADMIN"));
+        return rentals.updateBranch(id, form);
+    }
+
+    @DeleteMapping("/admin/branches/{id}")
+    public Map<String, String> removeBranch(@PathVariable long id, HttpSession session) {
+        requireRole(session, Set.of("ADMIN"));
+        rentals.removeBranch(id);
+        return Map.of("message", "Branch removed.");
+    }
+
     @PostMapping("/admin/categories")
     public Object addCategory(@RequestBody Map<String, Object> form, HttpSession session) {
         requireRole(session, Set.of("ADMIN"));
         return rentals.addCategory(form);
+    }
+
+    @PutMapping("/admin/categories/{id}")
+    public Object updateCategory(@PathVariable long id, @RequestBody Map<String, Object> form, HttpSession session) {
+        requireRole(session, Set.of("ADMIN"));
+        return rentals.updateCategory(id, form);
+    }
+
+    @DeleteMapping("/admin/categories/{id}")
+    public Map<String, String> removeCategory(@PathVariable long id, HttpSession session) {
+        requireRole(session, Set.of("ADMIN"));
+        rentals.removeCategory(id);
+        return Map.of("message", "Category removed.");
     }
 
     @PostMapping("/admin/users")
@@ -239,8 +287,27 @@ public class RentalController {
 
     @GetMapping("/admin/users")
     public Object users(HttpSession session) {
-        requireRole(session, STAFF_ROLES);
+        requireRole(session, Set.of("ADMIN"));
         return rentals.staffUsers();
+    }
+
+    @GetMapping("/staff/customers")
+    public Object customersForStaff(HttpSession session) {
+        requireRole(session, Set.of("ADMIN", "BRANCH_STAFF"));
+        return rentals.customersForStaff();
+    }
+
+    @PutMapping("/admin/users/{id}")
+    public Object updateUser(@PathVariable long id, @RequestBody Map<String, Object> form, HttpSession session) {
+        requireRole(session, Set.of("ADMIN"));
+        return rentals.updateUser(id, form, userId(session));
+    }
+
+    @DeleteMapping("/admin/users/{id}")
+    public Map<String, String> removeUser(@PathVariable long id, HttpSession session) {
+        requireRole(session, Set.of("ADMIN"));
+        rentals.removeUser(id, userId(session));
+        return Map.of("message", "Account removed.");
     }
 
     @PutMapping("/admin/users/{id}/blacklist")
@@ -281,6 +348,26 @@ public class RentalController {
     public Object fleetVehicles(HttpSession session) {
         requireRole(session, FLEET_ROLES);
         return rentals.fleetVehicles();
+    }
+
+    @PostMapping("/fleet/vehicles/photos")
+    public Map<String, String> uploadVehiclePhoto(@RequestParam MultipartFile file, HttpSession session) throws IOException {
+        requireRole(session, FLEET_ROLES);
+        String originalName = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
+        String extension = originalName.contains(".")
+            ? originalName.substring(originalName.lastIndexOf('.') + 1).toLowerCase() : "";
+        if (file.isEmpty() || file.getSize() > 5_000_000
+            || !Set.of("png", "jpg", "jpeg", "webp").contains(extension)) {
+            throw badRequest("Choose a JPG, PNG or WEBP photo smaller than 5 MB.");
+        }
+        Files.createDirectories(VEHICLE_PHOTO_FOLDER);
+        String fileName = "vehicle-" + UUID.randomUUID() + "." + extension;
+        Path destination = VEHICLE_PHOTO_FOLDER.resolve(fileName).normalize();
+        if (!destination.startsWith(VEHICLE_PHOTO_FOLDER)) {
+            throw badRequest("Invalid photo name.");
+        }
+        file.transferTo(destination);
+        return Map.of("photoUrl", "/api/vehicles/photos/" + fileName);
     }
 
     @PutMapping("/bookings/{id}/driver")
@@ -368,6 +455,12 @@ public class RentalController {
     @GetMapping("/notifications")
     public Object notifications(HttpSession session) {
         return rentals.notifications(userId(session));
+    }
+
+    @PutMapping("/notifications/read-all")
+    public Map<String, String> markAllNotificationsRead(HttpSession session) {
+        rentals.markAllNotificationsRead(userId(session));
+        return Map.of("message", "Notifications marked as read.");
     }
 
     @PutMapping("/notifications/{id}/read")

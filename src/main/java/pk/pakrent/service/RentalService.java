@@ -229,10 +229,47 @@ public class RentalService {
         return one("SELECT * FROM branches ORDER BY id DESC LIMIT 1");
     }
 
+    public Map<String, Object> updateBranch(long id, Map<String, Object> form) {
+        BigDecimal transferFee = money(form, "transferFee", null);
+        if (transferFee == null || transferFee.signum() < 0) {
+            throw badRequest("Branch transfer fee cannot be negative.");
+        }
+        db.update("""
+            UPDATE branches SET name=?, city=?, address=?, transfer_fee=? WHERE id=?
+            """, requiredText(form, "name"), requiredText(form, "city"),
+            requiredText(form, "address"), transferFee, id);
+        return one("SELECT id, name, city, address, transfer_fee AS transferFee FROM branches WHERE id=?", id);
+    }
+
+    public void removeBranch(long id) {
+        if (exists("""
+            SELECT COUNT(*) FROM vehicles WHERE branch_id=?
+            """, id) || exists("SELECT COUNT(*) FROM users WHERE branch_id=?", id)
+            || exists("SELECT COUNT(*) FROM bookings WHERE pickup_branch_id=? OR return_branch_id=?", id, id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Move vehicles and staff, and retain branches referenced by booking history.");
+        }
+        db.update("DELETE FROM branches WHERE id=?", id);
+    }
+
     public Map<String, Object> addCategory(Map<String, Object> form) {
         db.update("INSERT INTO categories(name, description) VALUES (?, ?)",
             requiredText(form, "name"), text(form, "description"));
         return one("SELECT * FROM categories ORDER BY id DESC LIMIT 1");
+    }
+
+    public Map<String, Object> updateCategory(long id, Map<String, Object> form) {
+        db.update("UPDATE categories SET name=?, description=? WHERE id=?",
+            requiredText(form, "name"), text(form, "description"), id);
+        return one("SELECT id, name, description FROM categories WHERE id=?", id);
+    }
+
+    public void removeCategory(long id) {
+        if (exists("SELECT COUNT(*) FROM vehicles WHERE category_id=?", id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Move vehicles to another category before removing this one.");
+        }
+        db.update("DELETE FROM categories WHERE id=?", id);
     }
 
     public Map<String, Object> saveVehicle(Long id, Map<String, Object> form) {
@@ -408,6 +445,7 @@ public class RentalService {
 
     public void addDocument(long userId, String type, String path) {
         db.update("INSERT INTO verification_documents(user_id, document_type, file_path) VALUES (?, ?, ?)", userId, type, path);
+        db.update("UPDATE users SET verification_status='PENDING' WHERE id=?", userId);
         addNotification(userId, "Your " + type + " has been submitted for review.");
     }
 
@@ -425,20 +463,75 @@ public class RentalService {
         if (!List.of("APPROVED", "REJECTED").contains(status)) {
             throw badRequest("Choose Approved or Rejected.");
         }
+        if ("REJECTED".equals(status) && (note == null || note.isBlank())) {
+            throw badRequest("Add a short reason when rejecting a document.");
+        }
         Map<String, Object> doc = one("SELECT user_id AS userId FROM verification_documents WHERE id=?", documentId);
         db.update("UPDATE verification_documents SET status=?, review_note=? WHERE id=?", status, note, documentId);
         long userId = ((Number) doc.get("USERID")).longValue();
         int requiredApproved = db.queryForObject("""
-            SELECT COUNT(DISTINCT document_type) FROM verification_documents
-            WHERE user_id=? AND status='APPROVED' AND document_type IN ('CNIC', 'LICENSE')
+            SELECT COUNT(*) FROM (
+                SELECT document_type, status,
+                    ROW_NUMBER() OVER (PARTITION BY document_type ORDER BY uploaded_at DESC, id DESC) AS document_order
+                FROM verification_documents WHERE user_id=? AND document_type IN ('CNIC', 'LICENSE')
+            ) latest
+            WHERE document_order=1 AND status='APPROVED'
             """, Integer.class, userId);
-        String userStatus = requiredApproved == 2 ? "APPROVED" : status.equals("REJECTED") ? "REJECTED" : "PENDING";
+        int rejectedLatest = db.queryForObject("""
+            SELECT COUNT(*) FROM (
+                SELECT document_type, status,
+                    ROW_NUMBER() OVER (PARTITION BY document_type ORDER BY uploaded_at DESC, id DESC) AS document_order
+                FROM verification_documents WHERE user_id=? AND document_type IN ('CNIC', 'LICENSE')
+            ) latest
+            WHERE document_order=1 AND status='REJECTED'
+            """, Integer.class, userId);
+        String userStatus = requiredApproved == 2 ? "APPROVED" : rejectedLatest > 0 ? "REJECTED" : "PENDING";
         db.update("UPDATE users SET verification_status=? WHERE id=?", userStatus, userId);
         addNotification(userId, "A staff member reviewed your " + (status.equals("APPROVED") ? "document." : "document. Please check the review note."));
     }
 
     public void blacklist(long userId, boolean value) {
-        db.update("UPDATE users SET blacklisted=? WHERE id=?", value, userId);
+        int changed = db.update("UPDATE users SET blacklisted=? WHERE id=? AND role='CUSTOMER'", value, userId);
+        if (changed == 0) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer account was not found.");
+        }
+    }
+
+    public Map<String, Object> updateUser(long id, Map<String, Object> form, long actingUserId) {
+        if (id == actingUserId && form.containsKey("role")) {
+            throw badRequest("You cannot change your own account role.");
+        }
+        String role = requiredText(form, "role").toUpperCase();
+        if (!List.of("CUSTOMER", "BRANCH_STAFF", "DRIVER", "FLEET_MANAGER", "ADMIN").contains(role)) {
+            throw badRequest("Choose a valid user role.");
+        }
+        Long branchId = form.get("branchId") == null || String.valueOf(form.get("branchId")).isBlank()
+            ? null : number(form, "branchId");
+        if (branchId != null && !exists("SELECT COUNT(*) FROM branches WHERE id=?", branchId)) {
+            throw badRequest("Choose an existing branch.");
+        }
+        if ("CUSTOMER".equals(role) && branchId != null) {
+            throw badRequest("Customer accounts do not belong to a staff branch.");
+        }
+        db.update("UPDATE users SET name=?, phone=?, role=?, branch_id=? WHERE id=?",
+            requiredText(form, "name"), text(form, "phone"), role, branchId, id);
+        return publicUser(id);
+    }
+
+    public void removeUser(long id, long actingUserId) {
+        if (id == actingUserId) {
+            throw badRequest("You cannot remove your signed-in account.");
+        }
+        if (exists("""
+            SELECT COUNT(*) FROM bookings WHERE customer_id=? OR driver_id=?
+            """, id, id)
+            || exists("SELECT COUNT(*) FROM verification_documents WHERE user_id=?", id)
+            || exists("SELECT COUNT(*) FROM feedback WHERE customer_id=?", id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "This account has rental history or documents and must be retained for records.");
+        }
+        db.update("DELETE FROM notifications WHERE user_id=?", id);
+        db.update("DELETE FROM users WHERE id=?", id);
     }
 
     public List<Map<String, Object>> users() {
@@ -446,6 +539,13 @@ public class RentalService {
             SELECT id, name, email, role, phone, birth_date AS birthDate,
                    verification_status AS verificationStatus, blacklisted, branch_id AS branchId
             FROM users ORDER BY name
+            """);
+    }
+
+    public List<Map<String, Object>> customersForStaff() {
+        return db.queryForList("""
+            SELECT id, name, email, verification_status AS verificationStatus, blacklisted
+            FROM users WHERE role='CUSTOMER' ORDER BY name
             """);
     }
 
@@ -514,10 +614,11 @@ public class RentalService {
             """, fuelPercent, odometer, notes, damage, total, refund, bookingId);
         db.update("""
             INSERT INTO invoices(booking_id, rent, driver_charge, late_fine, fuel_charge, mileage_charge,
-                transfer_fee, damage_charge, total, deposit, refund)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                transfer_fee, damage_charge, total, deposit, refund, balance_due)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, bookingId, invoice.rent(), invoice.driverCharge(), invoice.lateFine(), invoice.fuelCharge(),
-            invoice.mileageCharge(), invoice.transferFee(), invoice.damageCharge(), total, invoice.deposit(), refund);
+            invoice.mileageCharge(), invoice.transferFee(), invoice.damageCharge(), total, invoice.deposit(),
+            refund, invoice.balanceDue());
         int nextBookings = db.queryForObject("""
             SELECT COUNT(*) FROM bookings WHERE vehicle_id=? AND status='BOOKED'
             """, Integer.class, booking.get("VEHICLE_ID"));
@@ -544,6 +645,7 @@ public class RentalService {
                    i.late_fine AS lateFine, i.fuel_charge AS fuelCharge,
                    i.mileage_charge AS mileageCharge, i.transfer_fee AS transferFee,
                    i.damage_charge AS damageCharge, i.total, i.deposit, i.refund,
+                   i.balance_due AS balanceDue,
                    i.created_at AS createdAt
             FROM invoices i WHERE i.booking_id=?
             """, bookingId);
@@ -654,6 +756,10 @@ public class RentalService {
 
     public void markNotificationRead(long id, long userId) {
         db.update("UPDATE notifications SET is_read=TRUE WHERE id=? AND user_id=?", id, userId);
+    }
+
+    public void markAllNotificationsRead(long userId) {
+        db.update("UPDATE notifications SET is_read=TRUE WHERE user_id=?", userId);
     }
 
     public Map<String, Object> dashboard(long userId, String role) {

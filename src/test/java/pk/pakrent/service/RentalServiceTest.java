@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import pk.pakrent.domain.billing.BillingFacts;
 
@@ -26,6 +27,9 @@ class RentalServiceTest {
 
     @Autowired
     private BillingService billing;
+
+    @Autowired
+    private JdbcTemplate db;
 
     @Test
     void overlappingBookingForTheSameCarIsRejected() {
@@ -81,10 +85,43 @@ class RentalServiceTest {
         assertEquals(new BigDecimal("20000"), invoice.rent());
         assertEquals(new BigDecimal("600"), invoice.lateFine());
         assertEquals(new BigDecimal("38900"), invoice.total());
+        assertEquals(new BigDecimal("18900"), invoice.balanceDue());
+    }
+
+    @Test
+    void newestLicenceReviewReplacesThePreviousApproval() {
+        Map<String, Object> registration = new HashMap<>();
+        registration.put("name", "Document Demo");
+        registration.put("email", "documents-" + System.nanoTime() + "@pakrent.test");
+        registration.put("password", "RentalDemo123");
+        registration.put("birthDate", LocalDate.now().minusYears(30).toString());
+        long customerId = ((Number) rentals.register(registration).get("id")).longValue();
+        rentals.saveLicenseExpiry(customerId, LocalDate.now().plusYears(2));
+        rentals.addDocument(customerId, "CNIC", "not-a-public-file");
+        rentals.addDocument(customerId, "LICENSE", "not-a-public-file");
+        long cnicId = latestDocumentId(customerId, "CNIC");
+        long firstLicenseId = latestDocumentId(customerId, "LICENSE");
+
+        rentals.reviewDocument(cnicId, "APPROVED", "");
+        rentals.reviewDocument(firstLicenseId, "APPROVED", "");
+        assertEquals("APPROVED", rentals.publicUser(customerId).get("verificationStatus"));
+
+        rentals.addDocument(customerId, "LICENSE", "replacement-not-a-public-file");
+        long replacementId = latestDocumentId(customerId, "LICENSE");
+        rentals.reviewDocument(replacementId, "REJECTED", "Please upload a clear image.");
+
+        assertEquals("REJECTED", rentals.publicUser(customerId).get("verificationStatus"));
     }
 
     private long customerId() {
         return ((Number) rentals.authenticate("customer@pakrent.pk", "Pakistan123!").get("id")).longValue();
+    }
+
+    private long latestDocumentId(long userId, String type) {
+        return db.queryForObject("""
+            SELECT id FROM verification_documents
+            WHERE user_id=? AND document_type=? ORDER BY id DESC LIMIT 1
+            """, Long.class, userId, type);
     }
 
     private static Map<String, Object> booking(long vehicleId, LocalDateTime start, LocalDateTime end) {

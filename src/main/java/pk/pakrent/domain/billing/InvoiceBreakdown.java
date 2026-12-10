@@ -13,7 +13,8 @@ public record InvoiceBreakdown(
     BigDecimal damageCharge,
     BigDecimal total,
     BigDecimal deposit,
-    BigDecimal refund
+    BigDecimal refund,
+    BigDecimal balanceDue
 ) {
     public Map<String, Object> asResponse(long bookingId) {
         return Map.ofEntries(
@@ -27,7 +28,8 @@ public record InvoiceBreakdown(
             Map.entry("damageCharge", damageCharge),
             Map.entry("total", total),
             Map.entry("deposit", deposit),
-            Map.entry("refund", refund)
+            Map.entry("refund", refund),
+            Map.entry("balanceDue", balanceDue)
         );
     }
 }

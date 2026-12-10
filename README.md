@@ -29,13 +29,13 @@ These are demo-only credentials. Do not reuse them in a public or production dep
 ## What the prototype covers
 
 - Session sign-in, customer registration, role checks and role-specific actions.
-- Branch and category setup, fleet inventory, rates and vehicle status.
+- Branch and category setup, account controls, fleet inventory, editable rates, vehicle photos and status.
 - CNIC/licence uploads with staff review and self-drive age/licence checks.
-- Date-overlap availability checks, simulated deposits, cancellations and driver assignment.
+- Date-overlap availability checks, pickup/drop-off branch selection, simulated deposits, cancellations and driver assignment.
 - Pickup and return inspections, digital agreement acceptance, itemized charges and simulated refunds.
 - Maintenance scheduling, feedback/complaints, notifications, dashboards and CSV reports.
 
-The payment, notification and document-review workflows are local simulations. Uploaded documents stay outside the public web folder. A production deployment would need real payment and messaging providers, hardened authentication/CSRF controls, backups, audit trails and privacy policies.
+The payment and notification workflows are local simulations. Uploaded identity documents stay outside the public web folder; fleet photos are served separately as public vehicle images. A production deployment would need real payment and messaging providers, hardened authentication/CSRF controls, backups, audit trails and privacy policies.
 
 The demo billing rules are deliberately visible in `BillingService` and its charge classes: the deposit is 30% of estimated rent, included distance is 250 km per rental day, and the sample charges are PKR 4,500/day for a driver, PKR 600/hour late, PKR 25/km extra distance and PKR 180 per percentage point of fuel shortfall. Branch transfer fees are configured per return branch.
 

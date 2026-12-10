@@ -1,6 +1,7 @@
 /target/
 /data/
 /private-documents/
+/vehicle-photos/
 /.idea/
 /.vscode/
 *.iml

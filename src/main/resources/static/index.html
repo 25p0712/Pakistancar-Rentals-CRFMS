@@ -58,6 +58,7 @@
       </div>
       <form class="search-form" id="search-form">
         <label>City<select id="city-filter"><option value="">All cities</option></select></label>
+        <label>Pickup branch<select id="pickup-branch"><option value="">Any branch</option></select></label>
         <label>Pickup<input id="start-date" type="datetime-local" required></label>
         <label>Return<input id="end-date" type="datetime-local" required></label>
         <label>Category<select id="category-filter"><option value="">All cars</option></select></label>
@@ -161,6 +162,15 @@
   </main>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <dialog class="app-dialog" id="notification-dialog">
+    <div class="dialog-heading"><div><p class="eyebrow eyebrow-dark">Your account</p><h2>Notifications</h2></div><button class="icon-button" data-dialog-close="notification-dialog" aria-label="Close">×</button></div>
+    <div class="notification-list" id="notification-list"></div>
+    <button class="button button-outline" id="mark-all-read">Mark all as read</button>
+  </dialog>
+  <dialog class="app-dialog" id="inspection-dialog">
+    <div class="dialog-heading"><div><p class="eyebrow eyebrow-dark">Rental inspection</p><h2>Condition photos</h2></div><button class="icon-button" data-dialog-close="inspection-dialog" aria-label="Close">×</button></div>
+    <div class="inspection-gallery" id="inspection-gallery"></div>
+  </dialog>
   <footer class="site-footer">
     <a class="brand brand-footer" href="#"><span class="brand-mark">P</span><span><strong>Pakistan</strong><small>CAR RENTALS</small></span></a>
     <p>Made for real roads, local cities and the people behind every trip.</p>

@@ -51,8 +51,9 @@ public class BillingService {
         BigDecimal damage = amount(amounts, "damageCharge");
         BigDecimal total = rent.add(driver).add(late).add(fuel).add(mileage).add(transfer).add(damage);
         BigDecimal refund = facts.deposit().subtract(total).max(BigDecimal.ZERO);
+        BigDecimal balanceDue = total.subtract(facts.deposit()).max(BigDecimal.ZERO);
         return new InvoiceBreakdown(rent, driver, late, fuel, mileage, transfer, damage,
-            total, facts.deposit(), refund);
+            total, facts.deposit(), refund, balanceDue);
     }
 
     private static BigDecimal amount(Map<String, BigDecimal> amounts, String code) {

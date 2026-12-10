@@ -118,6 +118,14 @@ async function loadLookups() {
       option.textContent = city;
       citySelect.append(option);
     }
+    const pickupBranchSelect = byId("pickup-branch");
+    pickupBranchSelect.querySelectorAll("option:not(:first-child)").forEach((option) => option.remove());
+    for (const branch of state.branches) {
+      const option = document.createElement("option");
+      option.value = field(branch, "id");
+      option.textContent = `${field(branch, "name")} · ${field(branch, "city")}`;
+      pickupBranchSelect.append(option);
+    }
     const categorySelect = byId("category-filter");
     categorySelect.querySelectorAll("option:not(:first-child)").forEach((option) => option.remove());
     for (const category of state.categories) {
@@ -142,12 +150,14 @@ async function loadLookups() {
 async function loadCars() {
   const params = new URLSearchParams();
   const city = byId("city-filter").value;
+  const branchId = byId("pickup-branch").value;
   const category = byId("category-filter").value;
   const transmission = byId("transmission-filter").value;
   const maxPrice = byId("max-price").value;
   const startAt = byId("start-date").value;
   const endAt = byId("end-date").value;
   if (city) params.set("city", city);
+  if (branchId) params.set("branchId", branchId);
   if (category) params.set("category", category);
   if (transmission) params.set("transmission", transmission);
   if (maxPrice) params.set("maxPrice", maxPrice);
@@ -214,6 +224,14 @@ function updateAccount() {
   byId("reports").hidden = !isManager();
   byId("role-badge").textContent = loggedIn ? roleName(field(state.user, "role")) : "";
   if (loggedIn) byId("signin-link").hidden = true;
+  updateLicenseExpiryRequirement();
+}
+
+function updateLicenseExpiryRequirement() {
+  const isLicense = byId("verification-form").elements.type.value === "LICENSE";
+  const expiry = byId("verification-form").elements.licenseExpiry;
+  expiry.required = isLicense;
+  expiry.disabled = !isLicense;
 }
 
 function isStaff() {
@@ -232,10 +250,16 @@ function attachEvents() {
   byId("login-form").addEventListener("submit", signIn);
   byId("register-form").addEventListener("submit", register);
   byId("verification-form").addEventListener("submit", uploadDocument);
+  byId("verification-form").elements.type.addEventListener("change", updateLicenseExpiryRequirement);
   byId("feedback-form").addEventListener("submit", sendFeedback);
   byId("signout-button").addEventListener("click", signOut);
   byId("refresh-bookings").addEventListener("click", loadBookings);
   byId("notification-button").addEventListener("click", showNotifications);
+  byId("mark-all-read").addEventListener("click", markAllNotificationsRead);
+  document.querySelectorAll("[data-dialog-close]").forEach((button) => {
+    button.addEventListener("click", () => byId(button.dataset.dialogClose).close());
+  });
+  byId("notification-list").addEventListener("click", handleNotificationAction);
   document.querySelectorAll("[data-tab]").forEach((tab) => tab.addEventListener("click", () => selectAccountTab(tab.dataset.tab)));
   document.querySelectorAll("[data-worktab]").forEach((tab) => tab.addEventListener("click", () => selectWorkTab(tab.dataset.worktab)));
   byId("car-grid").addEventListener("click", (event) => {
@@ -347,6 +371,8 @@ function renderBookings(bookings) {
     const status = field(booking, "status");
     const buttons = [];
     if (role === "CUSTOMER" && status === "BOOKED") buttons.push(`<button class="button button-outline" data-booking-action="cancel" data-id="${field(booking, "id")}">Cancel</button>`);
+    if (["ACTIVE", "RETURNED"].includes(status) && role !== "DRIVER") buttons.push(`<button class="button button-outline" data-booking-action="photos" data-id="${field(booking, "id")}">Inspection photos</button>`);
+    if (["ACTIVE", "RETURNED"].includes(status) && role !== "DRIVER") buttons.push(`<button class="button button-outline" data-booking-action="photos" data-id="${field(booking, "id")}">Inspection photos</button>`);
     if (isStaff() && status === "BOOKED") {
       buttons.push(`<button class="button button-outline" data-booking-action="assign" data-id="${field(booking, "id")}">Assign driver</button>`);
       buttons.push(`<button class="button button-green" data-booking-action="pickup" data-id="${field(booking, "id")}">Record pickup</button>`);
@@ -420,8 +446,11 @@ async function handleBookingAction(event) {
         `Damage: ${formatMoney(field(invoice, "damageCharge"))}`,
         `Total: ${formatMoney(field(invoice, "total"))}`,
         `Deposit: ${formatMoney(field(invoice, "deposit"))}`,
-        `Refund: ${formatMoney(field(invoice, "refund"))}`
+        `Refund: ${formatMoney(field(invoice, "refund"))}`,
+        `Balance due: ${formatMoney(field(invoice, "balanceDue"))}`
       ].join("\n"));
+    } else if (action === "photos") {
+      await showInspectionPhotos(id);
     }
     await Promise.all([loadBookings(), loadCars()]);
   } catch (error) {
@@ -473,7 +502,46 @@ async function loadNotifications() {
 async function showNotifications() {
   await loadNotifications();
   const items = state.notifications || [];
-  window.alert(items.length ? items.slice(0, 6).map((item) => `• ${field(item, "message")}`).join("\n") : "No notifications yet.");
+  byId("notification-list").innerHTML = items.length ? items.map((item) => `
+    <article class="notification-item ${field(item, "isRead") ? "" : "unread"}">
+      <div><p>${escapeHtml(field(item, "message"))}</p><small>${formatDate(field(item, "createdAt"))}</small></div>
+      ${field(item, "isRead") ? "" : `<button class="button button-outline" data-notification-read="${field(item, "id")}">Mark read</button>`}
+    </article>`).join("") : '<div class="empty-state">No notifications yet.</div>';
+  if (!byId("notification-dialog").open) byId("notification-dialog").showModal();
+}
+
+async function handleNotificationAction(event) {
+  const button = event.target.closest("[data-notification-read]");
+  if (!button) return;
+  try {
+    await api(`/api/notifications/${button.dataset.notificationRead}/read`, { method: "PUT" });
+    await loadNotifications();
+    showNotifications();
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+async function markAllNotificationsRead() {
+  try {
+    await api("/api/notifications/read-all", { method: "PUT" });
+    await loadNotifications();
+    showNotifications();
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+async function showInspectionPhotos(bookingId) {
+  try {
+    const photos = await api(`/api/bookings/${bookingId}/inspection-photos`);
+    byId("inspection-gallery").innerHTML = photos.length ? photos.map((photo) => `
+      <figure><img class="inspection-photo" src="/api/inspection-photos/${field(photo, "id")}/file" alt="${escapeAttr(roleName(field(photo, "stage")))} inspection"><figcaption>${escapeHtml(roleName(field(photo, "stage")))} · ${formatDate(field(photo, "createdAt"))}</figcaption></figure>`).join("")
+      : '<div class="empty-state">There are no inspection photos attached to this rental.</div>';
+    byId("inspection-dialog").showModal();
+  } catch (error) {
+    notify(error.message);
+  }
 }
 
 function renderRolePanels() {
@@ -502,10 +570,13 @@ async function renderWorkbench() {
   panel.innerHTML = '<div class="loading-card">Loading workspace…</div>';
   try {
     if (state.workTab === "verification") {
-      const documents = await api("/api/verification");
-      panel.innerHTML = verificationPanel(documents);
+      const [documents, users] = await Promise.all([api("/api/verification"), api("/api/staff/customers")]);
+      panel.innerHTML = verificationPanel(documents, users);
     } else if (state.workTab === "fleet") {
-      const [cars, users] = await Promise.all([api("/api/fleet/vehicles"), api("/api/admin/users")]);
+      const [cars, users] = await Promise.all([
+        api("/api/fleet/vehicles"),
+        field(state.user, "role") === "ADMIN" ? api("/api/admin/users") : Promise.resolve([])
+      ]);
       panel.innerHTML = fleetPanel(cars, users);
     } else if (state.workTab === "maintenance") {
       const [records, cars] = await Promise.all([api("/api/maintenance"), api("/api/fleet/vehicles")]);
@@ -519,7 +590,7 @@ async function renderWorkbench() {
   }
 }
 
-function verificationPanel(documents) {
+function verificationPanel(documents, users) {
   const rows = documents.map((doc) => `<tr>
     <td>${escapeHtml(field(doc, "name"))}<br><span>${escapeHtml(field(doc, "email"))}</span></td>
     <td>${escapeHtml(field(doc, "documentType"))}</td>
@@ -527,14 +598,21 @@ function verificationPanel(documents) {
     <td><a class="text-link" href="/api/verification/${field(doc, "id")}/file" target="_blank" rel="noopener">Open file ↗</a></td>
     <td>${field(doc, "status") === "PENDING" ? `<button class="button button-green" data-doc-review="APPROVED" data-id="${field(doc, "id")}">Approve</button> <button class="button button-outline" data-doc-review="REJECTED" data-id="${field(doc, "id")}">Reject</button>` : "—"}</td>
   </tr>`).join("");
-  return `<div class="panel-card"><h3>Customer document review</h3><p class="form-hint">Open the private file, then approve or reject it. A customer needs an approved CNIC and licence for self-drive.</p>
-    <div class="table-wrap"><table class="data-table"><thead><tr><th>Customer</th><th>Document</th><th>Status</th><th>File</th><th>Review</th></tr></thead><tbody>${rows || '<tr><td colspan="5">No documents have been submitted.</td></tr>'}</tbody></table></div></div>`;
+  const customers = users.filter((user) => field(user, "role") === "CUSTOMER").map((user) => `
+    <tr><td>${escapeHtml(field(user, "name"))}</td><td>${escapeHtml(field(user, "email"))}</td>
+      <td>${roleName(field(user, "verificationStatus"))}</td><td>${field(user, "blacklisted") ? "Blacklisted" : "Active"}</td>
+      <td><button class="button button-outline" data-blacklist="${field(user, "id")}" data-value="${!field(user, "blacklisted")}">${field(user, "blacklisted") ? "Unblock" : "Blacklist"}</button></td></tr>`).join("");
+  return `<div class="panel-grid">
+    <div class="panel-card metric-wide"><h3>Customer document review</h3><p class="form-hint">Open the private file, then approve or reject it. A customer needs an approved CNIC and licence for self-drive.</p>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Customer</th><th>Document</th><th>Status</th><th>File</th><th>Review</th></tr></thead><tbody>${rows || '<tr><td colspan="5">No documents have been submitted.</td></tr>'}</tbody></table></div></div>
+    <div class="panel-card metric-wide"><h3>Customer account controls</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>Verification</th><th>Account</th><th></th></tr></thead><tbody>${customers || '<tr><td colspan="5">No customer accounts yet.</td></tr>'}</tbody></table></div></div>
+  </div>`;
 }
 
 function fleetPanel(cars, users) {
   const carRows = cars.map((car) => `<tr><td>${escapeHtml(field(car, "make"))} ${escapeHtml(field(car, "model"))}<br><span>${escapeHtml(field(car, "registrationNo"))}</span></td>
     <td>${escapeHtml(field(car, "category"))}</td><td>${escapeHtml(field(car, "city"))}</td><td>${formatMoney(field(car, "dailyRate"))}</td>
-    <td>${roleName(field(car, "status"))}</td></tr>`).join("");
+    <td>${roleName(field(car, "status"))}</td><td><button class="button button-outline" data-vehicle-edit="${field(car, "id")}">Edit</button> <button class="button button-outline" data-vehicle-remove="${field(car, "id")}">Remove</button></td></tr>`).join("");
   const branchOptions = state.branches.map((branch) => `<option value="${field(branch, "id")}">${escapeHtml(field(branch, "name"))}</option>`).join("");
   const categoryOptions = state.categories.map((category) => `<option value="${field(category, "id")}">${escapeHtml(field(category, "name"))}</option>`).join("");
   const adminForms = field(state.user, "role") === "ADMIN" ? `
@@ -554,6 +632,9 @@ function fleetPanel(cars, users) {
       <label>Category name<input name="name" required></label><label>Description<input name="description"></label>
       <button class="button button-outline">Add category</button>
     </form>` : "";
+  const adminLists = field(state.user, "role") === "ADMIN" ? `
+    <div class="panel-card metric-wide"><h3>Branches</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Branch</th><th>City</th><th>Address</th><th>Transfer fee</th><th></th></tr></thead><tbody>${state.branches.map((branch) => `<tr><td>${escapeHtml(field(branch, "name"))}</td><td>${escapeHtml(field(branch, "city"))}</td><td>${escapeHtml(field(branch, "address"))}</td><td>${formatMoney(field(branch, "transferFee"))}</td><td><button class="button button-outline" data-branch-edit="${field(branch, "id")}">Edit</button> <button class="button button-outline" data-branch-remove="${field(branch, "id")}">Remove</button></td></tr>`).join("")}</tbody></table></div></div>
+    <div class="panel-card metric-wide"><h3>Vehicle categories</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th>Description</th><th></th></tr></thead><tbody>${state.categories.map((category) => `<tr><td>${escapeHtml(field(category, "name"))}</td><td>${escapeHtml(field(category, "description"))}</td><td><button class="button button-outline" data-category-edit="${field(category, "id")}">Edit</button> <button class="button button-outline" data-category-remove="${field(category, "id")}">Remove</button></td></tr>`).join("")}</tbody></table></div></div>` : "";
   return `<div class="panel-grid">
     <div class="panel-card"><h3>Add a vehicle</h3><form class="form-stack" data-form="vehicle">
       <label>Make<input name="make" placeholder="Toyota" required></label><label>Model<input name="model" required></label>
@@ -562,13 +643,14 @@ function fleetPanel(cars, users) {
       <label>Branch<select name="branchId">${branchOptions}</select></label>
       <label>Daily rate (PKR)<input name="dailyRate" type="number" min="1" required></label>
       <label>Transmission<select name="transmission"><option>AUTOMATIC</option><option>MANUAL</option></select></label>
-      <label>Photo URL<input name="photoUrl" type="url" placeholder="Optional"></label>
+      <label>Vehicle photo<input name="photo" type="file" accept=".jpg,.jpeg,.png,.webp"></label>
       <label>Odometer (km)<input name="odometerKm" type="number" min="0" value="0"></label>
       <button class="button button-green">Save vehicle</button>
     </form></div>
     <div class="panel-card"><h3>Fleet accounts and setup</h3><p class="form-hint">Admin account can also create role accounts, branches and vehicle categories.</p>${adminForms || '<p class="form-hint">Ask an admin to manage accounts, branches and categories.</p>'}</div>
-    <div class="panel-card metric-wide"><h3>Vehicles</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Vehicle</th><th>Category</th><th>City</th><th>Rate</th><th>Status</th></tr></thead><tbody>${carRows}</tbody></table></div></div>
-    ${field(state.user, "role") === "ADMIN" ? `<div class="panel-card metric-wide"><h3>Customer account controls</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Verification</th><th>Account</th><th></th></tr></thead><tbody>${users.filter((user) => field(user, "role") === "CUSTOMER").map((user) => `<tr><td>${escapeHtml(field(user, "name"))}</td><td>${escapeHtml(field(user, "email"))}</td><td>${roleName(field(user, "role"))}</td><td>${roleName(field(user, "verificationStatus"))}</td><td>${field(user, "blacklisted") ? "Blacklisted" : "Active"}</td><td><button class="button button-outline" data-blacklist="${field(user, "id")}" data-value="${!field(user, "blacklisted")}">${field(user, "blacklisted") ? "Unblock" : "Blacklist"}</button></td></tr>`).join("")}</tbody></table></div></div>` : ""}
+    <div class="panel-card metric-wide"><h3>Vehicles</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Vehicle</th><th>Category</th><th>City</th><th>Rate</th><th>Status</th><th></th></tr></thead><tbody>${carRows}</tbody></table></div></div>
+    ${field(state.user, "role") === "ADMIN" ? `<div class="panel-card metric-wide"><h3>User accounts</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Verification</th><th>Account</th><th>Manage</th></tr></thead><tbody>${users.map((user) => `<tr><td>${escapeHtml(field(user, "name"))}</td><td>${escapeHtml(field(user, "email"))}</td><td>${roleName(field(user, "role"))}</td><td>${roleName(field(user, "verificationStatus"))}</td><td>${field(user, "blacklisted") ? "Blacklisted" : "Active"}</td><td>${field(user, "role") === "CUSTOMER" ? `<button class="button button-outline" data-blacklist="${field(user, "id")}" data-value="${!field(user, "blacklisted")}">${field(user, "blacklisted") ? "Unblock" : "Blacklist"}</button>` : ""} <button class="button button-outline" data-user-edit="${field(user, "id")}">Edit</button> <button class="button button-outline" data-user-remove="${field(user, "id")}">Remove</button></td></tr>`).join("")}</tbody></table></div></div>` : ""}
+    ${adminLists}
   </div>`;
 }
 
@@ -607,16 +689,26 @@ async function handleWorkbenchSubmit(event) {
   };
   const [url, method] = routes[type] || [];
   if (!url) return;
-  if (type === "vehicle" || type === "maintenance") {
-    for (const key of ["dailyRate", "odometerKm", "vehicleId", "branchId", "categoryId", "scheduledOdometer"]) {
-      if (values[key] === "") delete values[key];
-    }
-    for (const key of ["dailyRate", "odometerKm", "vehicleId", "branchId", "categoryId", "scheduledOdometer"]) {
-      if (values[key] !== undefined) values[key] = Number(values[key]);
-    }
-  }
-  if (type === "staff-user" && !values.branchId) delete values.branchId;
   try {
+    if (type === "vehicle" || type === "maintenance") {
+      for (const key of ["dailyRate", "odometerKm", "vehicleId", "branchId", "categoryId", "scheduledOdometer"]) {
+        if (values[key] === "") delete values[key];
+      }
+      for (const key of ["dailyRate", "odometerKm", "vehicleId", "branchId", "categoryId", "scheduledOdometer"]) {
+        if (values[key] !== undefined) values[key] = Number(values[key]);
+      }
+    }
+    if (type === "vehicle") {
+      const photo = values.photo;
+      delete values.photo;
+      if (photo instanceof File && photo.size > 0) {
+        const photoForm = new FormData();
+        photoForm.append("file", photo);
+        const uploaded = await api("/api/fleet/vehicles/photos", { method: "POST", body: photoForm });
+        values.photoUrl = field(uploaded, "photoUrl");
+      }
+    }
+    if (type === "staff-user" && !values.branchId) delete values.branchId;
     await api(url, { method, body: JSON.stringify(values) });
     notify("Saved successfully.");
     if (type === "branch" || type === "category") await loadLookups();
@@ -652,6 +744,36 @@ async function handleWorkbenchAction(event) {
     } else if (resolve) {
       await api(`/api/feedback/${resolve.dataset.feedbackResolve}/resolve`, { method: "PUT" });
       notify("Complaint marked resolved.");
+    } else if (event.target.closest("[data-vehicle-edit]")) {
+      await editVehicle(event.target.closest("[data-vehicle-edit]").dataset.vehicleEdit);
+    } else if (event.target.closest("[data-vehicle-remove]")) {
+      const id = event.target.closest("[data-vehicle-remove]").dataset.vehicleRemove;
+      if (!window.confirm("Remove this vehicle from the fleet?")) return;
+      await api(`/api/fleet/vehicles/${id}`, { method: "DELETE" });
+      notify("Vehicle removed.");
+    } else if (event.target.closest("[data-user-edit]")) {
+      await editUser(event.target.closest("[data-user-edit]").dataset.userEdit);
+    } else if (event.target.closest("[data-user-remove]")) {
+      const id = event.target.closest("[data-user-remove]").dataset.userRemove;
+      if (!window.confirm("Remove this account? Accounts with rental or document history are kept for records.")) return;
+      await api(`/api/admin/users/${id}`, { method: "DELETE" });
+      notify("Account removed.");
+    } else if (event.target.closest("[data-branch-edit]")) {
+      await editBranch(event.target.closest("[data-branch-edit]").dataset.branchEdit);
+    } else if (event.target.closest("[data-branch-remove]")) {
+      const id = event.target.closest("[data-branch-remove]").dataset.branchRemove;
+      if (!window.confirm("Remove this branch? Branches referenced by vehicles, staff, or bookings cannot be removed.")) return;
+      await api(`/api/admin/branches/${id}`, { method: "DELETE" });
+      await loadLookups();
+      notify("Branch removed.");
+    } else if (event.target.closest("[data-category-edit]")) {
+      await editCategory(event.target.closest("[data-category-edit]").dataset.categoryEdit);
+    } else if (event.target.closest("[data-category-remove]")) {
+      const id = event.target.closest("[data-category-remove]").dataset.categoryRemove;
+      if (!window.confirm("Remove this vehicle category? Categories used by vehicles cannot be removed.")) return;
+      await api(`/api/admin/categories/${id}`, { method: "DELETE" });
+      await loadLookups();
+      notify("Category removed.");
     } else {
       return;
     }
@@ -660,6 +782,88 @@ async function handleWorkbenchAction(event) {
   } catch (error) {
     notify(error.message);
   }
+}
+
+async function editVehicle(id) {
+  const vehicle = await api("/api/fleet/vehicles");
+  const item = vehicle.find((car) => String(field(car, "id")) === String(id));
+  if (!item) throw new Error("Vehicle not found.");
+  const make = window.prompt("Make", field(item, "make"));
+  if (make === null) return;
+  const model = window.prompt("Model", field(item, "model"));
+  if (model === null) return;
+  const registrationNo = window.prompt("Registration number", field(item, "registrationNo"));
+  if (registrationNo === null) return;
+  const dailyRate = window.prompt("Daily rate in PKR", field(item, "dailyRate"));
+  if (dailyRate === null) return;
+  const photoUrl = window.prompt("Photo URL (leave empty for illustration)", field(item, "photoUrl") || "");
+  if (photoUrl === null) return;
+  await api(`/api/fleet/vehicles/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      make, model, registrationNo, dailyRate: Number(dailyRate), photoUrl,
+      categoryId: field(item, "categoryId") || state.categories.find((category) => field(category, "name") === field(item, "category"))?.id,
+      branchId: field(item, "branchId"),
+      transmission: field(item, "transmission"),
+      odometerKm: field(item, "odometerKm")
+    })
+  });
+  notify("Vehicle updated.");
+}
+
+async function editUser(id) {
+  const users = await api("/api/admin/users");
+  const user = users.find((item) => String(field(item, "id")) === String(id));
+  if (!user) throw new Error("Account not found.");
+  const name = window.prompt("Name", field(user, "name"));
+  if (name === null) return;
+  const phone = window.prompt("Phone", field(user, "phone") || "");
+  if (phone === null) return;
+  const roles = ["CUSTOMER", "BRANCH_STAFF", "DRIVER", "FLEET_MANAGER", "ADMIN"];
+  const role = window.prompt(`Role (${roles.join(", ")})`, field(user, "role"));
+  if (role === null) return;
+  const branchDefault = field(user, "branchId") || "";
+  const branchId = window.prompt(`Branch ID or blank for none:\n${state.branches.map((branch) => `${field(branch, "id")}: ${field(branch, "name")}`).join("\n")}`, branchDefault);
+  if (branchId === null) return;
+  await api(`/api/admin/users/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ name, phone, role: role.toUpperCase(), branchId: branchId || null })
+  });
+  notify("Account updated.");
+}
+
+async function editBranch(id) {
+  const branch = state.branches.find((item) => String(field(item, "id")) === String(id));
+  if (!branch) throw new Error("Branch not found.");
+  const name = window.prompt("Branch name", field(branch, "name"));
+  if (name === null) return;
+  const city = window.prompt("City", field(branch, "city"));
+  if (city === null) return;
+  const address = window.prompt("Address", field(branch, "address"));
+  if (address === null) return;
+  const transferFee = window.prompt("Return transfer fee in PKR", field(branch, "transferFee"));
+  if (transferFee === null) return;
+  await api(`/api/admin/branches/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ name, city, address, transferFee: Number(transferFee) })
+  });
+  await loadLookups();
+  notify("Branch updated.");
+}
+
+async function editCategory(id) {
+  const category = state.categories.find((item) => String(field(item, "id")) === String(id));
+  if (!category) throw new Error("Category not found.");
+  const name = window.prompt("Category name", field(category, "name"));
+  if (name === null) return;
+  const description = window.prompt("Description", field(category, "description") || "");
+  if (description === null) return;
+  await api(`/api/admin/categories/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ name, description })
+  });
+  await loadLookups();
+  notify("Category updated.");
 }
 
 async function loadDashboard() {
