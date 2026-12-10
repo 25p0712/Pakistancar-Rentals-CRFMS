@@ -1,0 +1,7 @@
+/target/
+/data/
+/private-documents/
+/.idea/
+/.vscode/
+*.iml
+*.log
