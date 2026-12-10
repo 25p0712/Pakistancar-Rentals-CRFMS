@@ -692,7 +692,7 @@ async function loadDashboard() {
     const fleet = field(data, "fleetUsage") || [];
     byId("dashboard-cards").innerHTML = `
       ${items.map(([label, value]) => `<article class="metric-card"><span>${label}</span><strong>${Number(value || 0).toLocaleString()}</strong></article>`).join("")}
-      <article class="metric-card metric-wide"><span>Revenue by return city</span><div class="metric-list">${revenue.map((row) => `<div class="metric-row"><span>${escapeHtml(field(row, "city"))}</span><strong>${formatMoney(field(row, "revenue"))}</strong></div>`).join("") || "<span>No completed rentals yet.</span>"}</div></article>
+      <article class="metric-card metric-wide"><span>Revenue by branch</span><div class="metric-list">${revenue.map((row) => `<div class="metric-row"><span>${escapeHtml(field(row, "branch"))} · ${escapeHtml(field(row, "city"))}</span><strong>${formatMoney(field(row, "revenue"))}</strong></div>`).join("") || "<span>No completed rentals yet.</span>"}</div></article>
       <article class="metric-card"><span>Most rented vehicles</span><div class="metric-list">${popular.map((row) => `<div class="metric-row"><span>${escapeHtml(field(row, "vehicle"))}</span><strong>${field(row, "rentals")}</strong></div>`).join("") || "<span>No rentals recorded.</span>"}</div></article>
       <article class="metric-card"><span>Fleet status</span><div class="metric-list">${fleet.map((row) => `<div class="metric-row"><span>${roleName(field(row, "status"))}</span><strong>${field(row, "vehicles")}</strong></div>`).join("")}</div></article>`;
   } catch (error) {

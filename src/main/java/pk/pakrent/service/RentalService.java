@@ -680,9 +680,9 @@ public class RentalService {
         }
         return Map.of(
             "revenueByCity", db.queryForList("""
-                SELECT b.city, COALESCE(SUM(r.invoice_total),0) AS revenue
+                SELECT b.name AS branch, b.city, COALESCE(SUM(r.invoice_total),0) AS revenue
                 FROM bookings r JOIN branches b ON b.id=r.return_branch_id
-                WHERE r.status='RETURNED' GROUP BY b.city ORDER BY revenue DESC
+                WHERE r.status='RETURNED' GROUP BY b.id, b.name, b.city ORDER BY revenue DESC
                 """),
             "activeRentals", count("SELECT COUNT(*) FROM bookings WHERE status='ACTIVE'"),
             "lateRentals", count("SELECT COUNT(*) FROM bookings WHERE status='ACTIVE' AND ends_at < CURRENT_TIMESTAMP"),
